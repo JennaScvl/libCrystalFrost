@@ -1,0 +1,14 @@
+{
+  "name": "com.crystalfrost.crystalfrost-shaders",
+  "displayName": "Crystal Frost shaders",
+  "version": "0.1.0",
+  "unity": "6000.3",
+  "description": "HLSL ports of the Firestorm viewer's GLSL shaders (the WindLight/EEP sky, clouds, stars, sun and moon, and the parts of its deferred lighting they need). LGPL 2.1, like the GLSL they come from. Built into its own AssetBundle that the viewer loads at runtime, so it can be rebuilt and replaced.",
+  "license": "LGPL-2.1-only",
+  "dependencies": {
+    "com.unity.render-pipelines.core": "17.3.0"
+  },
+  "author": {
+    "name": "Crystal Frost"
+  }
+}

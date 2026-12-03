@@ -1,0 +1,350 @@
+/*
+ * libcrystalfrost - Firestorm's settings (gSavedSettings, gSavedPerAccountSettings) for the ported code.
+ *
+ * This library is derived from the Firestorm viewer and is licensed under
+ * the GNU Lesser General Public License, version 2.1.
+ */
+#include "linden_common.h"
+
+#include "cf_settings.h"
+#include "lluicolor.h"
+#include "lluicolortable.h"
+
+#include "llcontrol.h"
+#include "lldir.h"
+#include "llsdjson.h"
+
+#include <boost/json.hpp>
+
+LLControlGroup gSavedSettings("Global");
+LLControlGroup gSavedPerAccountSettings("PerAccount");
+LLControlGroup gWarningSettings("Warnings"); // persists ignored dialogs/warnings
+
+std::string stripSuffix(std::string name)
+{
+    return name;
+}
+
+bool tempSetControl(const std::string& name, const std::string& value)
+{
+    std::string name_part;
+    std::string group_part;
+    LLControlVariable* control = NULL;
+
+    // Name can be further split into ControlGroup.Name, with the default control group being Global
+    size_t pos = name.find('.');
+    if (pos != std::string::npos)
+    {
+        group_part = name.substr(0, pos);
+        name_part = name.substr(pos+1);
+        LL_INFOS() << "Setting " << group_part << "." << name_part << " to " << value << LL_ENDL;
+        auto g = LLControlGroup::getInstance(group_part);
+        if (g) control = g->getControl(name_part);
+    }
+    else
+    {
+        LL_INFOS() << "Setting Global." << name << " to " << value << LL_ENDL;
+        control = gSavedSettings.getControl(name);
+    }
+
+    if (control)
+    {
+        control->setValue(value, false);
+        return true;
+    }
+    return false;
+}
+
+namespace cf
+{
+    namespace settings
+    {
+        namespace
+        {
+            void loadSettingsFromDirectory(const std::string& location_key, const std::string& data_dir, bool set_defaults)
+            {
+                const bool session = location_key == "Session";
+                LLControlGroup& settings_group = session ? gSavedSettings : gSavedPerAccountSettings;
+                const std::string file_name_setting = session ? "SessionSettingsFile" : "UserSessionSettingsFile";
+
+                std::string full_settings_path;
+                // try to find filename stored in file_name_setting control
+                full_settings_path = gSavedSettings.getString(file_name_setting);
+                if (full_settings_path.empty())
+                {
+                    return;
+                }
+                else if (!gDirUtilp->fileExists(full_settings_path))
+                {
+                    // search in default path
+                    full_settings_path = gDirUtilp->add(gDirUtilp->add(data_dir, "app_settings"), full_settings_path);
+                }
+
+                // Be softer for files in the user's folders, user can't just reinstall those
+                bool error_when_no_comment = !set_defaults && location_key != "User";
+
+                if(settings_group.loadFromFile(full_settings_path, set_defaults, false, error_when_no_comment))
+                {   // success!
+                    LL_INFOS("Settings") << "Loaded settings file " << full_settings_path << LL_ENDL;
+                }
+                else
+                {   // failed to load
+                    // only complain if we actually have a filename at this point
+                    if (!full_settings_path.empty())
+                    {
+                        LL_INFOS("Settings") << "Cannot load " << full_settings_path << " - No settings found." << LL_ENDL;
+                    }
+                }
+            }
+
+            void loadUserSettings()
+            {
+                struct UserFile { LLControlGroup* group; const char* file_name_setting; const char* file_name; };
+                const UserFile files[] = {
+                    { &gSavedSettings, "ClientSettingsFile", "settings.xml" },
+                    { &gWarningSettings, nullptr, "ignorable_dialogs.xml" },
+                };
+                for (const UserFile& file : files)
+                {
+                    std::string full_settings_path;
+                    if (file.file_name_setting && gSavedSettings.controlExists(file.file_name_setting))
+                    {
+                        // try to find filename stored in file_name_setting control
+                        full_settings_path = gSavedSettings.getString(file.file_name_setting);
+                        if (full_settings_path.empty())
+                        {
+                            continue;
+                        }
+                        else if (!gDirUtilp->fileExists(full_settings_path))
+                        {
+                            // search in default path
+                            full_settings_path = gDirUtilp->getExpandedFilename(LL_PATH_USER_SETTINGS, full_settings_path);
+                        }
+                    }
+                    else
+                    {
+                        // by default, use specified file name
+                        full_settings_path = gDirUtilp->getExpandedFilename(LL_PATH_USER_SETTINGS, file.file_name);
+                    }
+
+                    // Be softer for files in the user's folders, user can't just reinstall those
+                    bool error_when_no_comment = false;
+
+                    if(file.group->loadFromFile(full_settings_path, false, true, error_when_no_comment))
+                    {   // success!
+                        LL_INFOS("Settings") << "Loaded settings file " << full_settings_path << LL_ENDL;
+                    }
+                    else
+                    {   // failed to load
+                        // only complain if we actually have a filename at this point
+                        if (!full_settings_path.empty())
+                        {
+                            LL_INFOS("Settings") << "Cannot load " << full_settings_path << " - No settings found." << LL_ENDL;
+                        }
+                    }
+                }
+            }
+
+            bool load_defaults(LLControlGroup& group, const std::string& data_dir, const std::string& file_name)
+            {
+                const std::string path = gDirUtilp->add(gDirUtilp->add(data_dir, "app_settings"), file_name);
+                const U32 loaded = group.loadFromFile(path, true, true, false);
+                if (loaded == 0)
+                {
+                    LL_WARNS("libcrystalfrost") << "Could not load Firestorm settings from " << path << LL_ENDL;
+                    return false;
+                }
+                LL_INFOS("libcrystalfrost") << "Loaded " << loaded << " Firestorm settings from " << file_name << LL_ENDL;
+                return true;
+            }
+        }
+
+        struct GeneratedSetting
+        {
+            const char* name;
+            char type;
+            F32 value;
+            const char* comment;
+            bool persisted;
+        };
+
+        template <size_t N>
+        void declare_generated_settings(const GeneratedSetting (&entries)[N])
+        {
+            for (const GeneratedSetting& e : entries)
+            {
+                std::string comment = std::string("Crystal Frost: ") + e.comment;
+                LLControlVariable::ePersist persist = e.persisted ? LLControlVariable::PERSIST_NONDFT : LLControlVariable::PERSIST_NO;
+                switch (e.type)
+                {
+                case 'b': gSavedSettings.declareBOOL(e.name, e.value != 0.f, comment, persist); break;
+                case 'i': gSavedSettings.declareS32(e.name, (S32)e.value, comment, persist); break;
+                default:  gSavedSettings.declareF32(e.name, e.value, comment, persist); break;
+                }
+            }
+        }
+
+        void declare_ray_tracing_settings()
+        {
+            static const GeneratedSetting entries[] =
+            {
+#include "cf_settings_raytracing.inc"
+            };
+            declare_generated_settings(entries);
+        }
+
+        void declare_water_settings()
+        {
+            static const GeneratedSetting entries[] =
+            {
+#include "cf_settings_water.inc"
+            };
+            declare_generated_settings(entries);
+        }
+
+        bool load(const std::string& data_dir, const std::string& overrides)
+        {
+            if (!(load_defaults(gSavedSettings, data_dir, "settings.xml")
+                && load_defaults(gSavedPerAccountSettings, data_dir, "settings_per_account.xml")
+                && load_defaults(gWarningSettings, data_dir, "ignorable_dialogs.xml")))
+            {
+                return false;
+            }
+
+            gSavedSettings.declareBOOL("CFAntiIdle", true,
+                "Crystal Frost: never set Away automatically after idling (AFKTimeout is ignored while on; RLVa @allowidle still applies)",
+                LLControlVariable::PERSIST_NONDFT);
+
+            gSavedSettings.declareBOOL("CFNotificationBlur", true,
+                "Blur what lies behind the notification windows (script dialogs, toasts, alerts) and behind a modal "
+                "alert's dimmed screen.", LLControlVariable::PERSIST_NONDFT);
+            gSavedSettings.declareString("CFWindowStates", "{}",
+                "Crystal Frost: the renderer's windows (open, position, size), a JSON object keyed by window id",
+                LLControlVariable::PERSIST_NONDFT);
+            gSavedSettings.declareString("CFExportAllowedCreators", "",
+                "Crystal Frost: creator keys (comma separated) whose objects /exportavatar may export besides your own; "
+                "set by /exportavatar <keys>", LLControlVariable::PERSIST_NONDFT);
+            gSavedSettings.declareBOOL("CFBuildShowAllValues", false,
+                "Crystal Frost (debugging): the build floater shows the values of every selected object, also those you "
+                "may not modify (Killer Frost clears them). Display only: editing still follows the permissions.",
+                LLControlVariable::PERSIST_NONDFT);
+            declare_ray_tracing_settings();
+            declare_water_settings();
+
+            {
+                const std::string site = "https://moonbunny.foo/KillerFrost";
+                const std::pair<const char*, std::string> killer_frost_urls[] = {
+                    { "GridListDownloadURL", site + "/grids.xml" },
+                    { "FSGridBuilderURL",    site + "/grid-builder/" },
+                    { "HelpURLFormat",       site + "/help/?topic=[TOPIC]" },
+                    { "HowToHelpURL",        site + "/help/" },
+                    { "ReportBugURL",        site + "/report-bug/?environment=[ENVIRONMENT]" },
+                };
+                for (const auto& url : killer_frost_urls)
+                {
+                    if (LLControlVariable* control = gSavedSettings.getControl(url.first))
+                    {
+                        control->setDefaultValue(LLSD(url.second));
+                    }
+                }
+            }
+
+            // - set procedural settings
+            // Note: can't use LL_PATH_PER_SL_ACCOUNT for any of these since we haven't logged in yet
+            gSavedSettings.setString("ClientSettingsFile", gDirUtilp->getExpandedFilename(LL_PATH_USER_SETTINGS, "settings.xml"));
+
+            // - load overrides from user_settings
+            loadUserSettings();
+
+            if (gSavedSettings.getBOOL("FirstRunThisInstall"))
+            {
+                // Set firstrun flag to indicate that some further init actiona should be taken
+                // like determining screen DPI value and so on
+
+                // <FS>
+                if (gSavedSettings.getString("SessionSettingsFile").empty())
+                {
+                    gSavedSettings.setString("SessionSettingsFile", "settings_firestorm.xml");
+                }
+                // </FS>
+
+
+                gSavedSettings.setBOOL("FirstRunThisInstall", false);
+            }
+
+            //WS: Set the usersessionsettingsfile to the account_SessionSettingsFile file. This allows settings_per_accounts to be per session.
+            if(!gSavedSettings.getString("SessionSettingsFile").empty())
+            {
+                if(gSavedSettings.getString("UserSessionSettingsFile").empty())
+                    gSavedSettings.setString("UserSessionSettingsFile","account_" + gSavedSettings.getString("SessionSettingsFile"));
+            }
+            else
+            {
+                gSavedSettings.setString("UserSessionSettingsFile","");
+            }
+
+            loadSettingsFromDirectory("Session", data_dir, true); // AO The session file turns into the new defaults
+            loadSettingsFromDirectory("UserSession", data_dir, false);
+
+            // <FS:AO> Re-read user settings again. This is a Firestorm hack to get user settings to override modes
+            //Todo, find a cleaner way of doing this via the various set_default arguments.
+            loadUserSettings();
+
+            // - apply command line settings
+            if (!overrides.empty())
+            {
+                LLSD set_values;
+                boost::system::error_code ec;
+                boost::json::value json = boost::json::parse(overrides, ec);
+                if (!ec)
+                {
+                    set_values = LlsdFromJson(json);
+                }
+                if (!set_values.isMap())
+                {
+                    LL_WARNS() << "Invalid settings overrides (a JSON object of names and values): " << overrides << LL_ENDL;
+                }
+                else
+                {
+                    for (LLSD::map_const_iterator itr = set_values.beginMap(); itr != set_values.endMap(); ++itr)
+                    {
+                        const std::string& name = itr->first;
+                        const std::string value = itr->second.asString();
+                        LLControlVariable* control = gSavedSettings.getControl(name);
+                        if (control)
+                        {
+                            control->setValue(itr->second);
+                        }
+                        else if (!tempSetControl(name,value))
+                        {
+                            LL_WARNS() << "Failed --set " << name << ": setting name unknown." << LL_ENDL;
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+    }
+}
+
+namespace cf
+{
+    namespace settings
+    {
+        void save()
+        {
+            // Must do this after all panels have been deleted because panels that have persistent rects
+            // save their rects on delete.
+            gSavedSettings.saveToFile(gSavedSettings.getString("ClientSettingsFile"), true);
+
+            if (LLUIColorTable::instanceExists())
+            {
+                LLUIColorTable::instance().saveUserSettings();
+            }
+
+
+            std::string warnings_settings_filename = gDirUtilp->getExpandedFilename(LL_PATH_USER_SETTINGS, "ignorable_dialogs.xml");
+            gWarningSettings.saveToFile(warnings_settings_filename, true);
+        }
+    }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "com.crystalfrost.crystalfrost-runtime",
+  "version": "0.1.0",
+  "displayName": "Crystal Frost Runtime",
+  "description": "Firestorm viewer logic ported to C# so it can run on Unity's main thread at render rate (LGPL 2.1, part of libcrystalfrost). It only consumes libcrystalfrost's C API data; it never depends on the Unity project.",
+  "unity": "6000.3",
+  "license": "LGPL-2.1-only"
+}

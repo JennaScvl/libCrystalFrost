@@ -1,0 +1,67 @@
+<?xml version="1.0" ?>
+<llsd>
+  <map>
+    <key>util.agni.lindenlab.com</key>
+    <map>
+      <key>name</key>
+      <string>util.agni.lindenlab.com</string>
+      <key>gridname</key>
+      <string>Second Life</string>
+      <key>gridnick</key>
+      <string>agni</string>
+      <key>grid_login_id</key>
+      <string>Agni</string>
+      <key>loginuri</key>
+      <array>
+        <string>https://login.agni.lindenlab.com/cgi-bin/login.cgi</string>
+      </array>
+      <key>helperuri</key>
+      <string>https://secondlife.com/helpers/</string>
+      <key>update_query_url_base</key>
+      <string>https://update.secondlife.com/update</string>
+      <key>web_profile_url</key>
+      <string>https://my.secondlife.com/</string>
+      <key>slurl_base</key>
+      <string>https://maps.secondlife.com/secondlife/</string>
+      <key>app_slurl_base</key>
+      <string>secondlife:///app</string>
+      <key>login_identifier_types</key>
+      <array>
+        <string>agent</string>
+        <string>account</string>
+      </array>
+      <key>system_grid</key>
+      <boolean>1</boolean>
+    </map>
+    <key>util.aditi.lindenlab.com</key>
+    <map>
+      <key>name</key>
+      <string>util.aditi.lindenlab.com</string>
+      <key>gridname</key>
+      <string>Second Life Beta</string>
+      <key>gridnick</key>
+      <string>aditi</string>
+      <key>grid_login_id</key>
+      <string>Aditi</string>
+      <key>loginuri</key>
+      <array>
+        <string>https://login.aditi.lindenlab.com/cgi-bin/login.cgi</string>
+      </array>
+      <key>helperuri</key>
+      <string>https://secondlife.aditi.lindenlab.com/helpers/</string>
+      <key>update_query_url_base</key>
+      <string>https://update.secondlife.com/update</string>
+      <key>web_profile_url</key>
+      <string>https://my.secondlife-beta.com/</string>
+      <key>app_slurl_base</key>
+      <string>secondlife:///app</string>
+      <key>login_identifier_types</key>
+      <array>
+        <string>agent</string>
+        <string>account</string>
+      </array>
+      <key>system_grid</key>
+      <boolean>1</boolean>
+    </map>
+  </map>
+</llsd>
