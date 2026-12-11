@@ -1,0 +1,55 @@
+# Reviewed by hand: +Name = wired though the scan misses it, -Name = read only for display / by a no-op.
+-FSLimitFramerate          # status bar FPS menu only; Unity applies it (claimed)
+-FramePerSecondLimit       # status bar FPS menu only; Unity applies it (claimed)
+-RenderVSyncEnable         # status bar only; Unity applies it (claimed)
+-RenderGlow                # GL pipeline stub; Unity applies it (claimed)
++MuteAudio                 # mutes the parcel music (C#, unity/Runtime/Audio); SFX mute is the renderer's
+-UISndMoneyChangeThreshold # a UI sound; no audio engine
+-ShowNetStats              # shows the status bar net graph, whose stats are not ported
+-SDL2IMEEnabled            # SDL2 IME (no SDL window)
+-ShowStartLocation         # the login screen is Unity's
+-PerAccountSettingsFile    # internal path, not a preference effect
+-DoNotDisturbModeResponse  # only RLVa reads it; the IM auto-response is not ported
+# !Callback = the handler runs but its effect is cut (drawn red)
+!Pref.HardwareDefaults     # LLFeatureManager::applyRecommendedSettings() is GL (cut); only vsync/autotune reset
+-FSEnableGrowl             # desktop notifications (Growl) are not ported
+-PlayModeUISndFSKeywordSound # a UI sound; no audio engine
+-UISndFSKeywordSound       # a UI sound; no audio engine
+!Pref.WebClearCache        # the web browser (CEF) is not ported (callback_clear_browser_cache is a stub)
+!Pref.WebBrowserClearCache # the web browser (CEF) is not ported
+!Pref.BackupSettings       # doBackupSettings() is a stub (two calls deep, past a notification)
+!Pref.BackupSelectAll      # only chooses what the (stubbed) backup / restore copy
+!Pref.BackupDeselectAll    # only chooses what the (stubbed) backup / restore copy
+!Pref.SetBackupSettingsPath # only for the (stubbed) backup / restore
+-RenderMirrors   # mirrors (hero probes) are not ported; its listener only resets the reflection probes
+-FSGroupNoticesToIMLog     # read only by LLHandlerUtil::logGroupNoticeToIMGroup (the group notice handler is not ported)
+-FSBetterGroupNoticesToIMLog # same
+-PlayModeUISndInventoryOffer # a UI sound (LLOfferHandler); no audio engine
+-PlayModeUISndTeleportOffer  # a UI sound (LLOfferHandler); no audio engine
+-UISndQuestionExperience   # a UI sound; no audio engine
+-UISndScriptFloaterOpen    # a UI sound; no audio engine
+-ScriptDialog              # Firestorm's script dialog colour; the renderer's notification windows have their own look
+-ScriptDialogFg            # same
+# particles (2026-11-23): LLViewerPartSim / the renderer's GPU particles, the HUD beams, the avatar cloud
++RenderMaxPartCount
++RenderAttachedParticles
++ShowSelectionBeam
++FSBeamShape
++FSBeamColorFile
++FSBeamShapeScale
++FSCloudColorStart
++FSCloudColorEnd
+# Parcel streamed music (2026-12-01): read by the C# port (unity/Runtime/Audio), which the C++ scan cannot see
++AudioLevelMusic
++MuteMusic
++MuteWhenMinimized
++FSParcelMusicAutoPlay
++FSFadeAudioStream
++FSAudioMusicFadeIn
++FSAudioMusicFadeOut
++ShowStreamMetadata
++StreamMetadataAnnounceToChat
++StreamMetadataAnnounceChannel
++MediaEnableFilter
++MediaFilterSinglePrompt
++FSStreamtitleHistoryLength

@@ -1,0 +1,7 @@
+<Project>
+  <!-- keeps layoutcheck's bin / obj out of the repository -->
+  <PropertyGroup>
+    <BaseIntermediateOutputPath>$(TEMP)\cf_layoutcheck\obj\</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(TEMP)\cf_layoutcheck\bin\</BaseOutputPath>
+  </PropertyGroup>
+</Project>

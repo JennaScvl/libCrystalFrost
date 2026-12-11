@@ -1,0 +1,211 @@
+// HLSL port of Firestorm's irradiance map generator: class2/interface/irradianceGenF.glsl (with the per-face
+// direction its vertex program irradianceGenV.glsl gives each texel), as LLReflectionMapManager::updateProbeFace()
+// runs it: once per cube face into a 16x16 (LL_IRRADIANCE_MAP_RESOLUTION) layer of the irradiance cube array,
+// reading the probe's freshly rendered radiance cube through its plain box-filtered mip chain.
+//
+// FirestormProgram: "Irradiance Generation Program" (compute shaders have no subshader tags: the renderer loads this
+// one by name, Shaders/IrradianceGen.compute, kernel IrradianceGen).
+//
+// Renderer interface:
+//   TextureCube<float4> _FsSourceCube     the probe's radiance capture (Unity/D3D cube, Unity world axes, linear),
+//                                         at the probe resolution with a full box-filtered mip chain (Firestorm:
+//                                         reflectionProbes at sourceIdx, mipmapped by its plain downsample chain)
+//   float _FsMaxProbeLod                  Firestorm's max_probe_lod (LLReflectionMapManager::mMaxProbeLOD)
+//   int _FsTargetLayer                    the probe's cube index (irradiance cube array layer)
+//   RWTexture2DArray<float4> _FsIrradianceOut   the irradiance cube array as a 2D array: slice = layer * 6 + face,
+//                                         Unity/D3D face order (+X, -X, +Y, -Y, +Z, -Z), 16x16
+// Dispatch: numthreads(8,8,1), thread groups (2, 2, 6) (z = face).
+//
+// Directions: Firestorm's math runs in its cube space (agent axes: x east, y north, z up), where generateTBN()'s
+// fixed (0, 1, 0) bitangent lives; agent (x, y, z) = Unity (x, z, y), so each direction is swapped on the way in and
+// out (the swap is its own inverse) and the sample pattern keeps Firestorm's orientation.
+//
+// This file is derived from the Firestorm viewer's shaders and is licensed under the GNU Lesser General Public
+// License, version 2.1 (LICENSE.txt).
+#pragma kernel IrradianceGen
+
+TextureCube<float4> _FsSourceCube;
+SamplerState cf_trilinear_clamp_sampler;      // Unity inline sampler: trilinear, clamp (seamless cube filtering)
+float _FsMaxProbeLod;
+int _FsTargetLayer;
+RWTexture2DArray<float4> _FsIrradianceOut;
+
+#define CF_IRRADIANCE_MAP_RESOLUTION 16
+
+// Code below is derived from the Khronos GLTF Sample viewer:
+// https://github.com/KhronosGroup/glTF-Sample-Viewer/blob/master/source/shaders/ibl_filtering.frag
+
+#define MATH_PI 3.1415926535897932384626433832795
+
+static const float u_roughness = 1.0;
+static const int u_sampleCount = 32;
+static const float u_lodBias = 2.0;
+static const int u_width = 64;
+
+// Hammersley Points on the Hemisphere
+// CC BY 3.0 (Holger Dammertz)
+// http://holger.dammertz.org/stuff/notes_HammersleyOnHemisphere.html
+// with adapted interface
+float radicalInverse_VdC(uint bits)
+{
+    bits = (bits << 16u) | (bits >> 16u);
+    bits = ((bits & 0x55555555u) << 1u) | ((bits & 0xAAAAAAAAu) >> 1u);
+    bits = ((bits & 0x33333333u) << 2u) | ((bits & 0xCCCCCCCCu) >> 2u);
+    bits = ((bits & 0x0F0F0F0Fu) << 4u) | ((bits & 0xF0F0F0F0u) >> 4u);
+    bits = ((bits & 0x00FF00FFu) << 8u) | ((bits & 0xFF00FF00u) >> 8u);
+    return float(bits) * 2.3283064365386963e-10; // / 0x100000000
+}
+
+// hammersley2d describes a sequence of points in the 2d unit square [0,1)^2
+// that can be used for quasi Monte Carlo integration
+float2 hammersley2d(int i, int N)
+{
+    return float2(float(i)/float(N), radicalInverse_VdC(uint(i)));
+}
+
+// Hemisphere Sample
+
+// TBN generates a tangent bitangent normal coordinate frame from the normal
+// (the normal must be normalized)
+// GLSL mat3(tangent, bitangent, normal) has those as columns: TBN * v = tangent * v.x + bitangent * v.y + normal * v.z
+void generateTBN(float3 normal, out float3 tangent, out float3 bitangent)
+{
+    bitangent = float3(0.0, 1.0, 0.0);
+
+    // (Firestorm keeps the robust-bitangent branch for +Y / -Y commented out)
+
+    tangent = normalize(cross(bitangent, normal));
+    bitangent = cross(normal, tangent);
+}
+
+struct MicrofacetDistributionSample
+{
+    float pdf;
+    float cosTheta;
+    float sinTheta;
+    float phi;
+};
+
+MicrofacetDistributionSample Lambertian(float2 xi, float roughness)
+{
+    MicrofacetDistributionSample lambertian;
+
+    // Cosine weighted hemisphere sampling
+    // http://www.pbr-book.org/3ed-2018/Monte_Carlo_Integration/2D_Sampling_with_Multidimensional_Transformations.html#Cosine-WeightedHemisphereSampling
+    lambertian.cosTheta = sqrt(1.0 - xi.y);
+    lambertian.sinTheta = sqrt(xi.y); // equivalent to `sqrt(1.0 - cosTheta*cosTheta)`;
+    lambertian.phi = 2.0 * MATH_PI * xi.x;
+
+    lambertian.pdf = lambertian.cosTheta / MATH_PI; // evaluation for solid angle, therefore drop the sinTheta
+
+    return lambertian;
+}
+
+// getImportanceSample returns an importance sample direction with pdf in the .w component
+float4 getImportanceSample(int sampleIndex, float3 N, float roughness)
+{
+    // generate a quasi monte carlo point in the unit square [0.1)^2
+    float2 xi = hammersley2d(sampleIndex, u_sampleCount);
+
+    MicrofacetDistributionSample importanceSample;
+
+    // generate the points on the hemisphere with a fitting mapping for
+    // the distribution (e.g. lambertian uses a cosine importance)
+    importanceSample = Lambertian(xi, roughness);
+
+    // transform the hemisphere sample to the normal coordinate frame
+    // i.e. rotate the hemisphere to the normal direction
+    float3 localSpaceDirection = normalize(float3(
+        importanceSample.sinTheta * cos(importanceSample.phi),
+        importanceSample.sinTheta * sin(importanceSample.phi),
+        importanceSample.cosTheta
+    ));
+    float3 tangent;
+    float3 bitangent;
+    generateTBN(N, tangent, bitangent);
+    float3 direction = tangent * localSpaceDirection.x + bitangent * localSpaceDirection.y + N * localSpaceDirection.z;
+
+    return float4(direction, importanceSample.pdf);
+}
+
+// Mipmap Filtered Samples (GPU Gems 3, 20.4)
+// https://developer.nvidia.com/gpugems/gpugems3/part-iii-rendering/chapter-20-gpu-based-importance-sampling
+// https://cgg.mff.cuni.cz/~jaroslav/papers/2007-sketch-fis/Final_sap_0073.pdf
+float computeLod(float pdf)
+{
+    // We achieved good results by using the original formulation from Krivanek & Colbert adapted to cubemaps
+
+    // https://cgg.mff.cuni.cz/~jaroslav/papers/2007-sketch-fis/Final_sap_0073.pdf
+    float lod = 0.5 * log2( 6.0 * float(u_width) * float(u_width) / (float(u_sampleCount) * pdf));
+
+    return lod;
+}
+
+// N: agent axes (Firestorm's cube space)
+float4 filterColor(float3 N)
+{
+    float4 color = float4(0.0, 0.0, 0.0, 0.0);
+
+    for(int i = 0; i < u_sampleCount; ++i)
+    {
+        float4 importanceSample = getImportanceSample(i, N, 1.0);
+
+        float3 H = float3(importanceSample.xyz);
+        float pdf = importanceSample.w;
+
+        // mipmap filtered samples (GPU Gems 3, 20.4)
+        float lod = computeLod(pdf);
+
+        // apply the bias to the lod
+        lod += u_lodBias;
+
+        lod = clamp(lod, 0, _FsMaxProbeLod);
+        // sample lambertian at a lower resolution to avoid fireflies
+        // (agent -> Unity axes for the lookup)
+        float4 lambertian = _FsSourceCube.SampleLevel(cf_trilinear_clamp_sampler, H.xzy, lod);
+
+        color += lambertian;
+    }
+
+    color /= float(u_sampleCount);
+
+    return color;
+}
+
+// The Unity/D3D cube texel direction (Unity world axes) of texel (x, y) of `face`: row 0 is the top row
+float3 CfCubeTexelDirection(uint face, uint2 texel)
+{
+    float2 st = (float2(texel) + 0.5) / CF_IRRADIANCE_MAP_RESOLUTION * 2.0 - 1.0;
+    float u = st.x;
+    float v = st.y;
+    float3 dir;
+    switch (face)
+    {
+        case 0:  dir = float3( 1.0, -v, -u); break;  // +X
+        case 1:  dir = float3(-1.0, -v,  u); break;  // -X
+        case 2:  dir = float3( u,  1.0,  v); break;  // +Y
+        case 3:  dir = float3( u, -1.0, -v); break;  // -Y
+        case 4:  dir = float3( u, -v,  1.0); break;  // +Z
+        default: dir = float3(-u, -v, -1.0); break;  // -Z
+    }
+    return normalize(dir);
+}
+
+// entry point
+[numthreads(8, 8, 1)]
+void IrradianceGen(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= CF_IRRADIANCE_MAP_RESOLUTION || id.y >= CF_IRRADIANCE_MAP_RESOLUTION || id.z >= 6)
+    {
+        return;
+    }
+
+    // vary_dir, in Firestorm's cube space (Unity -> agent axes)
+    float3 vary_dir = CfCubeTexelDirection(id.z, id.xy).xzy;
+
+    float4 color = float4(0.0, 0.0, 0.0, 0.0);
+
+    color = filterColor(vary_dir);
+
+    _FsIrradianceOut[uint3(id.xy, (uint)_FsTargetLayer * 6 + id.z)] = max(color, float4(0.0, 0.0, 0.0, 0.0));
+}
